@@ -1,0 +1,20 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { respondSchema } from '../src/validation.js';
+import { buildEmail } from '../src/email.js';
+import { todayInDhaka } from '../src/util.js';
+const base = { token: 'x'.repeat(43), idempotencyKey: crypto.randomUUID() };
+const future = '2999-01-01';
+const yes = { ...base, status: 'ACCEPTED', date: future, time: '16:30', location: 'Campus', beverage: 'Latte', bill: 'SPLIT' };
+test('accepted needs full details', () => assert.equal(respondSchema.safeParse({ ...base, status: 'ACCEPTED' }).success, false));
+test('valid accepted passes', () => assert.equal(respondSchema.safeParse(yes).success, true));
+test('past dates rejected', () => assert.equal(respondSchema.safeParse({ ...yes, date: '2020-01-01' }).success, false));
+test('maybe and declined need no details', () => { for (const status of ['MAYBE', 'DECLINED']) assert.equal(respondSchema.safeParse({ ...base, status }).success, true); });
+test('declined rejects meeting details', () => assert.equal(respondSchema.safeParse({ ...yes, status: 'DECLINED' }).success, false));
+test('rejects extra fields and NoSQL objects', () => { assert.equal(respondSchema.safeParse({ ...yes, admin: 1 }).success, false); assert.equal(respondSchema.safeParse({ ...yes, token: { $ne: 1 } }).success, false); });
+test('honeypot blocks bots', () => assert.equal(respondSchema.safeParse({ ...yes, website: 'spam' }).success, false));
+test('email escapes HTML and hides empty fields', () => {
+  const m = buildEmail({ status: 'ACCEPTED', date: future, time: '16:30', timezone: 'Asia/Dhaka', message: '<script>x</script>' }, 'Sharmin Sultana');
+  assert.ok(!m.html.includes('<script>')); assert.ok(!m.text.includes('Meeting Place')); assert.match(m.subject, /She Said Yes/);
+});
+test('dhaka date format', () => assert.match(todayInDhaka(), /^\d{4}-\d{2}-\d{2}$/));
