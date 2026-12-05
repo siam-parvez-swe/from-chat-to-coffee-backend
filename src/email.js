@@ -15,7 +15,16 @@ let transport;
 export const setTransport = (t) => (transport = t);
 const getTransport = () => (transport ||= nodemailer.createTransport({ host: process.env.SMTP_HOST, port: +process.env.SMTP_PORT, secure: process.env.SMTP_SECURE === 'true', auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } }));
 async function deliver(msg) {
-  if (process.env.RESEND_API_KEY && !transport) {
+  if (!transport && process.env.BREVO_API_KEY) {
+    const r = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: { 'api-key': process.env.BREVO_API_KEY, 'Content-Type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ sender: { name: 'From Chat to Coffee', email: process.env.BREVO_SENDER }, to: [{ email: process.env.NOTIFICATION_EMAIL }], subject: msg.subject, htmlContent: msg.html, textContent: msg.text }),
+    });
+    if (!r.ok) throw new Error(`Brevo ${r.status}: ${await r.text()}`);
+    return;
+  }
+  if (!transport && process.env.RESEND_API_KEY) {
     const r = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
@@ -28,7 +37,7 @@ async function deliver(msg) {
 }
 export async function processOutbox() {
   for (let i = 0; i < 10; i++) {
-    const r = await Reply.findOneAndUpdate({ emailStatus: 'PENDING', nextAttemptAt: { $lte: new Date() } }, { $set: { nextAttemptAt: new Date(Date.now() + 120000) } }, { new: true });
+    const r = await Reply.findOneAndUpdate({ emailStatus: 'PENDING', nextAttemptAt: { $lte: new Date() } }, { $set: { nextAttemptAt: new Date(Date.now() + 120000) } }, { returnDocument: 'after' });
     if (!r) return;
     try {
       const inv = await Invitation.findById(r.invitationId);
