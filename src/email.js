@@ -14,15 +14,28 @@ export function buildEmail(r, name) {
 let transport;
 export const setTransport = (t) => (transport = t);
 const getTransport = () => (transport ||= nodemailer.createTransport({ host: process.env.SMTP_HOST, port: +process.env.SMTP_PORT, secure: process.env.SMTP_SECURE === 'true', auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } }));
+async function deliver(msg) {
+  if (process.env.RESEND_API_KEY && !transport) {
+    const r = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: 'From Chat to Coffee <onboarding@resend.dev>', to: [process.env.NOTIFICATION_EMAIL], ...msg }),
+    });
+    if (!r.ok) throw new Error(`Resend ${r.status}: ${await r.text()}`);
+    return;
+  }
+  await getTransport().sendMail({ from: process.env.SMTP_USER, to: process.env.NOTIFICATION_EMAIL, ...msg });
+}
 export async function processOutbox() {
   for (let i = 0; i < 10; i++) {
     const r = await Reply.findOneAndUpdate({ emailStatus: 'PENDING', nextAttemptAt: { $lte: new Date() } }, { $set: { nextAttemptAt: new Date(Date.now() + 120000) } }, { new: true });
     if (!r) return;
     try {
       const inv = await Invitation.findById(r.invitationId);
-      await getTransport().sendMail({ from: process.env.SMTP_USER, to: process.env.NOTIFICATION_EMAIL, ...buildEmail(r, inv?.recipientName) });
+      await deliver(buildEmail(r, inv?.recipientName));
       await Reply.updateOne({ _id: r._id, idempotencyKey: r.idempotencyKey }, { $set: { emailStatus: 'SENT' } });
-    } catch {
+    } catch (e) {
+      console.error('Email attempt failed:', e.message);
       const n = r.emailRetryCount + 1;
       await Reply.updateOne({ _id: r._id }, { $set: { emailRetryCount: n, emailStatus: n >= 8 ? 'FAILED' : 'PENDING', nextAttemptAt: new Date(Date.now() + Math.min(2 ** n * 30000, 3600000)) } });
     }
